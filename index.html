@@ -1887,7 +1887,10 @@ function almanac() {
   <p>Идея и жанр — по мотивам <a href="https://karpathy.ai/usaciv/" target="_blank" rel="noopener">usaciv</a> А. Карпатого (США как стратегия). Код и данные этой версии собраны заново.</p>`);
 }
 $("#bHelp").onclick = help; $("#bAlm").onclick = almanac; $("#logo").onclick = almanac;
-// ---- stage 7: PNG snapshot of the current view with a caption strip
+// ---- stage 7: PNG snapshot of the current view with a caption strip.
+// Inside the Claude artifact a plain download link does nothing, so the save goes through its `downloads` capability when offered.
+let DLNS = null;
+if (window.claude && typeof window.claude.use === "function") window.claude.use("downloads").then(n => { DLNS = n; }, () => {});
 function snapshot() {
   if (raf) { cancelAnimationFrame(raf); raf = 0; }
   render();                                            // the canvas holds the map, its labels and banners; no HTML chrome
@@ -1917,8 +1920,15 @@ function snapshot() {
   out.toBlob(b => {
     const url = URL.createObjectURL(b), name = `russiaciv-${(state.cv ? CIT[state.cv.c].name : L ? L.name : "map").replace(/[^\wа-яё-]+/gi, "_")}.png`;
     modal(`<h2>Снимок вида</h2><img src="${url}" alt="Снимок карты" style="width:100%;border-radius:8px;border:1px solid var(--line);display:block">
-      <p style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin:12px 0 0"><a href="${url}" download="${name}" class="shotdl">⬇ Скачать PNG</a>
-      <small style="color:var(--ink3)">${out.width}×${out.height}. Если кнопка не срабатывает — во встроенном просмотре Claude загрузки запрещены, — щёлкните по картинке правой кнопкой и выберите «Сохранить изображение» или откройте карту на pirrroman.github.io/russiaciv.</small></p>`);
+      <p style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin:12px 0 0"><a href="${url}" download="${name}" class="shotdl" id="shotdl">⬇ Скачать PNG</a>
+      <small style="color:var(--ink3)">${out.width}×${out.height}${DLNS ? "" : ". Если кнопка не срабатывает, щёлкните по картинке правой кнопкой и выберите «Сохранить изображение» или откройте карту на pirrroman.github.io/russiaciv"}.</small></p>`);
+    if (DLNS) $("#shotdl").onclick = e => {
+      e.preventDefault();
+      DLNS.save({filename: name, data: b}).then(() => toast("Снимок сохранён"), err => {
+        const c = err && err.code;
+        toast(c === "declined" ? "Сохранение отменено" : c === "rate_limited" ? "Подождите секунду и нажмите ещё раз" : "Здесь сохранить не вышло: щёлкните по картинке правой кнопкой → «Сохранить изображение»", 5000);
+      });
+    };
   }, "image/png");
 }
 $("#bShot").onclick = snapshot;
