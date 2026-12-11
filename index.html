@@ -240,6 +240,7 @@ svg text{font-family:var(--ui)}
 /* modal */
 #modal{position:fixed;inset:0;background:#02050ab0;z-index:20;display:none;align-items:center;justify-content:center}
 #modal.on{display:flex}
+.shotdl{display:inline-block;padding:8px 14px;border-radius:8px;border:1px solid var(--brass);background:#2a2412;color:var(--brass2);text-decoration:none;font-weight:600;white-space:nowrap}
 #mbox{width:min(760px,92vw);max-height:84vh;overflow:auto;background:var(--panel);border:1px solid var(--brass);border-radius:14px;padding:22px 26px;position:relative}
 #mbox h2{font:700 26px var(--display);margin:0 0 4px}
 #mbox h3{font:700 13px var(--ui);letter-spacing:.1em;text-transform:uppercase;color:var(--brass2);margin:18px 0 6px}
@@ -280,6 +281,7 @@ svg text{font-family:var(--ui)}
   <div id="search"><input id="q" placeholder="Город, регион, ресурс…" autocomplete="off"><kbd>/</kbd><div id="results"></div></div>
   <button class="tbtn" id="bAdv" title="Советники: дашборды по данным карты (B)">🏛️</button>
   <button class="tbtn" id="bAlm" title="Альманах: источники и методика">📖</button>
+  <button class="tbtn" id="bShot" title="Снимок вида с подписью (PNG)">📷</button>
   <button class="tbtn" id="bShare" title="Скопировать ссылку на этот вид">🔗</button>
   <button class="tbtn" id="bHelp" title="Управление (?)">?</button>
 </div>
@@ -507,7 +509,7 @@ for (const k of W.covers) paths.cover[k] = [new Path2D(), new Path2D(), new Path
 for (let r = 0; r < NR; r++) paths.region.push(new Path2D());
 paths.crop = new Path2D(); paths.rock = new Path2D(); paths.snow = new Path2D(); paths.hill = new Path2D(); paths.disputed = new Path2D();
 paths.grid = new Path2D(); paths.rborder = new Path2D(); paths.foborder = new Path2D(); paths.nborder = new Path2D(); paths.coast = new Path2D();
-const coastal = new Uint8Array(NH);
+const coastal = new Uint8Array(NH), coastSegs = [];
 for (let i = 0; i < NH; i++) {
   const k = KIND[i];
   if (k <= 1) { for (let d = 0; d < 6; d++) { const j = nb(i, d); if (j >= 0 && KIND[j] >= 2) { coastal[i] = 1; break; } } }
@@ -533,12 +535,50 @@ for (let i = 0; i < NH; i++) {
       if (isRus(j)) {
         if (OWN[j] !== OWN[i] && j > i) { seg(paths.rborder); if (REG[OWN[j]].fo !== REG[OWN[i]].fo) seg(paths.foborder); }
       } else if (j >= 0 && KIND[j] === 3) seg(paths.nborder);
-      else seg(paths.coast);
+      else { seg(paths.coast); coastSegs.push([hx[i] + VX[a], hy[i] + VY[a], hx[i] + VX[b], hy[i] + VY[b]]); }
     }
   }
 }
 const DISP_BOX = (() => { const a = [1e9, 1e9, -1e9, -1e9]; for (let i = 0; i < NH; i++) if (isRus(i) && REG[OWN[i]].disputed) {
   a[0] = Math.min(a[0], hx[i] - S); a[1] = Math.min(a[1], hy[i] - S); a[2] = Math.max(a[2], hx[i] + S); a[3] = Math.max(a[3], hy[i] + S); } return a; })();
+// ---- stage 7: smooth waterline. Hex coast edges are chained into lines and rounded off (Chaikin);
+// the foam is stroked before the land is filled, so the land hexes hide its inner half and it shows only on the water.
+function chaikin(p, closed, it = 2) {
+  for (let n = 0; n < it; n++) {
+    const q = [], L = p.length;
+    for (let k = 0; k < L - 1; k++) { const a = p[k], b = p[k + 1]; q.push([a[0] * 0.75 + b[0] * 0.25, a[1] * 0.75 + b[1] * 0.25], [a[0] * 0.25 + b[0] * 0.75, a[1] * 0.25 + b[1] * 0.75]); }
+    if (closed) q.push(q[0]); else { q.unshift(p[0]); q.push(p[L - 1]); }
+    p = q;
+  }
+  return p;
+}
+const coastSmooth = (() => {
+  const key = (x, y) => Math.round(x * 4) + "," + Math.round(y * 4), adj = new Map(), pt = new Map();
+  const add = (a, b) => { if (!adj.has(a)) adj.set(a, []); adj.get(a).push(b); };
+  for (const [x1, y1, x2, y2] of coastSegs) { const a = key(x1, y1), b = key(x2, y2); pt.set(a, [x1, y1]); pt.set(b, [x2, y2]); add(a, b); add(b, a); }
+  const used = new Set(), ek = (a, b) => a < b ? a + "|" + b : b + "|" + a, P = new Path2D();
+  const starts = [...adj.keys()].sort((a, b) => (adj.get(b).length % 2) - (adj.get(a).length % 2));   // open ends first
+  for (const s0 of starts) for (const n0 of adj.get(s0)) {
+    if (used.has(ek(s0, n0))) continue;
+    const ch = [s0]; let cur = n0; used.add(ek(s0, n0));
+    for (;;) { ch.push(cur); const nx = adj.get(cur).find(n => !used.has(ek(cur, n))); if (!nx) break; used.add(ek(cur, nx)); cur = nx; }
+    const closed = ch[0] === ch[ch.length - 1], q = chaikin(ch.map(k => pt.get(k)), closed, 3);
+    P.moveTo(q[0][0], q[0][1]); for (let k = 1; k < q.length; k++) P.lineTo(q[k][0], q[k][1]);
+  }
+  return P;
+})();
+// grid frame for the edge fog
+const GRIDBOX = [G.x0 - HW, G.y0 - S, G.x0 + HW * (COLS + 0.5), G.y0 + HH * (ROWS - 1) + S];
+function drawFog(s) {
+  const [x0, y0, x1, y1] = GRIDBOX, F = HW * 5, C = "11,30,50", far = 1e5;
+  ctx.fillStyle = `rgb(${C})`;
+  ctx.fillRect(x0 - far, y0 - far, x1 - x0 + 2 * far, far); ctx.fillRect(x0 - far, y1, x1 - x0 + 2 * far, far);
+  ctx.fillRect(x0 - far, y0, far, y1 - y0); ctx.fillRect(x1, y0, far, y1 - y0);
+  const band = (gx0, gy0, gx1, gy1, rx, ry, rw, rh) => { const g = ctx.createLinearGradient(gx0, gy0, gx1, gy1);
+    g.addColorStop(0, `rgba(${C},1)`); g.addColorStop(0.45, `rgba(${C},.55)`); g.addColorStop(1, `rgba(${C},0)`); ctx.fillStyle = g; ctx.fillRect(rx, ry, rw, rh); };
+  band(x0, 0, x0 + F, 0, x0, y0, F, y1 - y0); band(x1, 0, x1 - F, 0, x1 - F, y0, F, y1 - y0);
+  band(0, y0, 0, y0 + F, x0, y0, x1 - x0, F); band(0, y1, 0, y1 - F, x0, y1 - F, x1 - x0, F);
+}
 // per-hex elevation lens buckets
 const ELEV_STOPS = [0, 100, 200, 400, 700, 1000, 1500, 2200, 3000];
 const elevPaths = ELEV_STOPS.map(() => new Path2D());
@@ -556,11 +596,14 @@ for (const rv of W.rivers) {
 const railPath = new Path2D();
 for (const p of W.rails) { railPath.moveTo(p[0], p[1]); for (let k = 2; k < p.length; k += 2) railPath.lineTo(p[k], p[k + 1]); }
 // ---- stage 4 layers: trunk roads, Transsib & BAM, pipelines, Northern Sea Route
-const polyInto = (P, p) => { P.moveTo(p[0], p[1]); for (let k = 2; k < p.length; k += 2) P.lineTo(p[k], p[k + 1]); };
-const roadPath = new Path2D(); for (const r of W.roads) polyInto(roadPath, r.p);
-const mainPath = new Path2D(); for (const r of W.mainlines) polyInto(mainPath, r.p);
-const pipePath = {oil: new Path2D(), gas: new Path2D()}; for (const r of W.pipes) polyInto(pipePath[r.k], r.p);
-const smpPath = new Path2D(); polyInto(smpPath, W.smp);
+const polyInto = (P, p, smooth) => {
+  if (smooth && p.length >= 6) { const q = []; for (let k = 0; k < p.length; k += 2) q.push([p[k], p[k + 1]]); const r = chaikin(q, false, 2);
+    P.moveTo(r[0][0], r[0][1]); for (let k = 1; k < r.length; k++) P.lineTo(r[k][0], r[k][1]); return; }
+  P.moveTo(p[0], p[1]); for (let k = 2; k < p.length; k += 2) P.lineTo(p[k], p[k + 1]); };
+const roadPath = new Path2D(); for (const r of W.roads) polyInto(roadPath, r.p, 1);
+const mainPath = new Path2D(); for (const r of W.mainlines) polyInto(mainPath, r.p, 1);
+const pipePath = {oil: new Path2D(), gas: new Path2D()}; for (const r of W.pipes) polyInto(pipePath[r.k], r.p, 1);
+const smpPath = new Path2D(); polyInto(smpPath, W.smp, 1);
 // point at fraction t of a polyline's length, with its direction
 function alongPoly(p, t) {
   const seg = []; let L = 0;
@@ -660,25 +703,114 @@ function buildSprites() {
 buildSprites();
 // city art: cluster of buildings sized by population
 const cityArt = new Map();
+// stage 7: town tiles grow from a village to a megacity (5 tiers by population) and carry a landmark of the town's role
+const cityTier = c => c.pop >= 3000 ? 4 : c.pop >= 1000 ? 3 : c.pop >= 300 ? 2 : c.pop >= 80 ? 1 : 0;
 function cityImg(c) {
   if (cityArt.has(c)) return cityArt.get(c);
   const cv = document.createElement("canvas"); cv.width = cv.height = 128; const g = cv.getContext("2d"); g.translate(64, 70);
-  const rand = rnd(7 + c.i * 31), n = Math.min(26, 6 + Math.round(Math.log2(c.pop + 1) * 2.2));
-  const tall = c.pop >= 1000 ? 46 : c.pop >= 400 ? 34 : 24;
-  g.fillStyle = "rgba(0,0,0,.35)"; g.beginPath(); g.ellipse(4, 18, 50, 16, 0, 0, 7); g.fill();
-  g.fillStyle = "#cdbf9e"; g.beginPath(); g.ellipse(0, 14, 47, 15, 0, 0, 7); g.fill();
-  const pts = []; for (let k = 0; k < n; k++) { const a = rand() * 6.283, rr = Math.sqrt(rand()) * 40; pts.push([Math.cos(a) * rr, Math.sin(a) * rr * 0.32 + 6]); }
-  pts.sort((a, b) => a[1] - b[1]);
-  for (const [x, y] of pts) {
-    const cen = 1 - Math.min(1, Math.hypot(x, (y - 6) * 3) / 44), h = 6 + rand() * 8 + cen * cen * tall * (0.6 + rand() * 0.6), w = 6 + rand() * 6;
-    const roof = rand() < 0.35 && h < 18;
-    g.fillStyle = h > 24 ? "#9fb3c8" : ["#e9dcc0", "#d9c7a2", "#f0e6d0", "#c9b48d"][(rand() * 4) | 0];
-    g.fillRect(x - w / 2, y - h, w, h);
-    g.fillStyle = "rgba(0,0,0,.22)"; g.fillRect(x + w / 6, y - h, w / 3, h);
-    if (roof) { g.fillStyle = "#a4483a"; g.beginPath(); g.moveTo(x - w / 2 - 1, y - h); g.lineTo(x, y - h - 5); g.lineTo(x + w / 2 + 1, y - h); g.fill(); }
-    if (h > 22) { g.fillStyle = "rgba(255,240,190,.55)"; for (let yy = y - h + 3; yy < y - 3; yy += 4) g.fillRect(x - w / 2 + 1.5, yy, w - 5, 1); }
+  const rand = rnd(7 + c.i * 31), t = cityTier(c), role = c.role, snow = role === "arctic" || (c.lat || 0) > 64.5;
+  const RX = [27, 34, 41, 46, 50][t], RY = RX * 0.32, GY = 13;
+  // ---- primitives (y = ground line)
+  const shade = (x, y, w, h) => { g.fillStyle = "rgba(0,0,0,.22)"; g.fillRect(x + w / 6, y - h, w / 3, h); };
+  const roofC = () => snow ? "#e9eef2" : ["#a4483a", "#8d5a3b", "#6a7f8f", "#7a4b3a"][(rand() * 4) | 0];
+  const house = (x, y, w, h, wall) => {
+    g.fillStyle = "rgba(0,0,0,.25)"; g.fillRect(x - w / 2 + 1.5, y - 1, w, 2.5);
+    g.fillStyle = wall; g.fillRect(x - w / 2, y - h, w, h); shade(x - w / 2, y, w, h);
+    g.fillStyle = roofC(); g.beginPath(); g.moveTo(x - w / 2 - 1.2, y - h); g.lineTo(x, y - h - w * 0.55); g.lineTo(x + w / 2 + 1.2, y - h); g.fill();
+  };
+  const windows = (x, y, w, h, step, lit) => { g.fillStyle = lit; for (let yy = y - h + 3; yy < y - 2.5; yy += step) g.fillRect(x - w / 2 + 1.5, yy, w - 4.5, 1); };
+  const block = (x, y, w, h, col, lit) => {
+    g.fillStyle = "rgba(0,0,0,.28)"; g.fillRect(x - w / 2 + 2, y - 1, w, 3);
+    g.fillStyle = col; g.fillRect(x - w / 2, y - h, w, h); shade(x - w / 2, y, w, h);
+    windows(x, y, w, h, h > 26 ? 3.2 : 3.6, lit || "rgba(255,240,190,.5)");
+    if (snow) { g.fillStyle = "#f2f6f8"; g.fillRect(x - w / 2, y - h - 1.2, w, 1.6); }
+  };
+  const glass = (x, y, w, h, spire) => {
+    const gr = g.createLinearGradient(x - w / 2, 0, x + w / 2, 0); gr.addColorStop(0, "#c9dcec"); gr.addColorStop(0.55, "#86a6c2"); gr.addColorStop(1, "#5a7894");
+    g.fillStyle = "rgba(0,0,0,.3)"; g.fillRect(x - w / 2 + 2, y - 1, w, 3);
+    g.fillStyle = gr; g.beginPath(); g.moveTo(x - w / 2, y); g.lineTo(x - w / 2, y - h + w * 0.3); g.lineTo(x + w / 2, y - h); g.lineTo(x + w / 2, y); g.fill();
+    g.fillStyle = "rgba(255,255,255,.35)"; for (let yy = y - h + 4; yy < y - 2; yy += 3) g.fillRect(x - w / 2 + 1, yy, w - 2, 0.6);
+    if (spire) { g.fillStyle = "#dfe9f2"; g.fillRect(x - 0.6, y - h - spire, 1.2, spire); }
+  };
+  const onion = (x, y, r, col, h) => {           // a church: white body, onion dome, cross
+    g.fillStyle = "rgba(0,0,0,.25)"; g.fillRect(x - r * 1.1 + 1.5, y - 1, r * 2.2, 2.5);
+    g.fillStyle = "#f1ece2"; g.fillRect(x - r * 1.1, y - h, r * 2.2, h); shade(x - r * 1.1, y, r * 2.2, h);
+    g.fillStyle = col; g.beginPath(); g.moveTo(x - r, y - h); g.quadraticCurveTo(x - r * 1.25, y - h - r * 1.2, x, y - h - r * 2.3); g.quadraticCurveTo(x + r * 1.25, y - h - r * 1.2, x + r, y - h); g.fill();
+    g.fillStyle = "#e8c66a"; g.fillRect(x - 0.5, y - h - r * 2.3 - 4, 1, 4); g.fillRect(x - 1.6, y - h - r * 2.3 - 3, 3.2, 0.8);
+  };
+  const tree = (x, y) => leafy(g, x, y, 3.2 + rand() * 1.6, snow ? "#4d6b52" : "#5f8a3c", snow ? "#33503a" : "#3f6a2a");
+  const chimney = (x, y, h) => {
+    g.fillStyle = "#8a7f74"; g.fillRect(x - 1.8, y - h, 3.6, h); g.fillStyle = "#b5483b"; g.fillRect(x - 1.8, y - h, 3.6, 2.2); g.fillRect(x - 1.8, y - h + 6, 3.6, 1.6);
+    g.fillStyle = "rgba(210,210,210,.5)"; for (let k = 0; k < 3; k++) { g.beginPath(); g.arc(x + 3 + k * 4, y - h - 3 - k * 3.5, 2.6 + k * 1.2, 0, 7); g.fill(); }
+  };
+  // ---- ground
+  g.fillStyle = "rgba(0,0,0,.35)"; g.beginPath(); g.ellipse(4, GY + 4, RX + 3, RY + 1, 0, 0, 7); g.fill();
+  g.fillStyle = snow ? "#e3e9ec" : t >= 3 ? "#c9bea6" : "#cdbf9e"; g.beginPath(); g.ellipse(0, GY, RX, RY, 0, 0, 7); g.fill();
+  if (role === "port" || role === "resort" && c.name !== "Пятигорск" && c.name !== "Кисловодск" && c.name !== "Ессентуки") {   // a quay with water in front
+    g.fillStyle = "#3d7fa8"; g.beginPath(); g.ellipse(0, GY + RY * 0.75, RX * 0.85, RY * 0.4, 0, 0, Math.PI); g.fill();
+    g.fillStyle = "rgba(255,255,255,.45)"; g.fillRect(-RX * 0.5, GY + RY * 0.85, RX * 0.25, 0.8); g.fillRect(RX * 0.1, GY + RY * 0.95, RX * 0.3, 0.8);
   }
-  if (c.cap) { g.fillStyle = "#d8b25a"; g.beginPath(); g.arc(-2, -tall - 10, 4, 0, 7); g.fill(); g.fillRect(-3, -tall - 8, 2, 12); }
+  // ---- buildings by tier: positions inside the ground ellipse, drawn back to front
+  const N = [7, 13, 19, 24, 30][t], pts = [];
+  for (let k = 0; k < N; k++) { const a = rand() * 6.283, rr = Math.sqrt(rand()) * 0.86; pts.push([Math.cos(a) * rr * RX, Math.sin(a) * rr * RY * 0.9 + GY - 1, rr]); }
+  // the landmark sits on the right edge; keep that spot clear
+  const LM = !!{oilgas: 1, port: 1, metal: 1, industry: 1, chem: 1, coal: 1, mining: 1, science: 1, space: 1, resort: 1, auto: 1, agro: 1, history: 1, rail: 1}[role];
+  const lmx = RX * 0.66, lmy = GY + 4, lms = [1, 1.1, 1.3, 1.45, 1.45][t];
+  const items = pts.filter(([x, y]) => !LM || Math.hypot(x - lmx, (y - lmy) * 2.5) > 13).sort((a, b) => a[1] - b[1]);
+  const spb = role === "spb", mow = role === "capital";
+  for (const [x, y, rr] of items) {
+    const cen = 1 - rr, r = rand();
+    if (t === 0) { if (r < 0.25) tree(x, y); else house(x, y, 7 + rand() * 3, 5 + rand() * 2.5, ["#b98a58", "#c9a070", "#a8794c", "#e0d2b4"][(rand() * 4) | 0]); continue; }
+    if (t === 1) {
+      if (r < 0.15) tree(x, y);
+      else if (cen > 0.45 && r < 0.75) block(x, y, 11 + rand() * 5, 10 + rand() * 5, ["#ddd3c0", "#e6dccb", "#cfc5b2"][(rand() * 3) | 0]);
+      else house(x, y, 7 + rand() * 3, 5 + rand() * 3, ["#e9dcc0", "#d9c7a2", "#f0e6d0", "#c9b48d"][(rand() * 4) | 0]);
+      continue;
+    }
+    if (spb) { const h = 10 + rand() * 5 + cen * 4; block(x, y, 10 + rand() * 6, h, ["#e8cf96", "#dcae78", "#e7c3a0", "#d9d2c0", "#cfa07a"][(rand() * 5) | 0], "rgba(255,245,215,.45)"); continue; }
+    const tall = [0, 0, 20, 30, 40][t] * cen * cen * (0.6 + rand() * 0.6);
+    if (rr > 0.75 && r < 0.45) { house(x, y, 7 + rand() * 3, 5 + rand() * 3, ["#e9dcc0", "#d9c7a2", "#f0e6d0"][(rand() * 3) | 0]); continue; }
+    if (tall > 22 && r < 0.4) glass(x, y, 6 + rand() * 4, 14 + tall);
+    else block(x, y, 8 + rand() * 6, 12 + tall * 0.8 + rand() * 6, tall > 18 ? ["#cfd8e2", "#b9c6d4"][(rand() * 2) | 0] : ["#e3d8c2", "#d6ccb8", "#ece3d2", "#cdd3d8"][(rand() * 4) | 0]);
+  }
+  // ---- megacity skylines
+  if (mow) {
+    // Moscow City cluster behind, the Kremlin wall and towers in front
+    glass(-10, GY - 6, 7, 58, 4); glass(-2, GY - 7, 8, 66, 6); glass(6, GY - 6, 7, 52); glass(-17, GY - 4, 6, 44);
+    g.fillStyle = "#a8382c"; g.fillRect(-RX * 0.55, GY + 5, RX * 1.1, 4.2); g.fillStyle = "#8e2d23"; for (let x = -RX * 0.55; x < RX * 0.55; x += 3) g.fillRect(x, GY + 3.8, 1.6, 1.4);
+    for (const x of [-RX * 0.55, -RX * 0.15, RX * 0.3]) { g.fillStyle = "#b23b2e"; g.fillRect(x - 2.4, GY - 7, 4.8, 16); g.fillStyle = "#3f6b4a"; g.beginPath(); g.moveTo(x - 3, GY - 7); g.lineTo(x, GY - 15); g.lineTo(x + 3, GY - 7); g.fill();
+      g.fillStyle = "#e0463a"; g.beginPath(); g.arc(x, GY - 16.5, 1.4, 0, 7); g.fill(); }
+    onion(RX * 0.62, GY + 6, 3.2, "#d9a83a", 9);
+  } else if (spb) {
+    // golden spire and the dome of St Isaac's over a low ochre city, the Lakhta tower far off
+    g.fillStyle = "#e2d3b0"; g.fillRect(-6, GY - 12, 9, 12); g.fillStyle = "#d9a83a"; g.beginPath(); g.moveTo(-3, GY - 12); g.lineTo(-1.5, GY - 46); g.lineTo(0, GY - 12); g.fill();
+    g.fillStyle = "#e9e2cf"; g.fillRect(8, GY - 14, 14, 13); g.fillStyle = "#d9a83a"; g.beginPath(); g.arc(15, GY - 14, 6.5, Math.PI, 0); g.fill(); g.fillRect(14.4, GY - 25, 1.2, 5);
+    glass(-RX * 0.78, GY - 2, 6, 62, 10);
+  }
+  // ---- role landmarks
+  const L = (fn) => { g.save(); g.translate(lmx, lmy); g.scale(lms, lms); fn(); g.restore(); };
+  if (role === "oilgas") L(() => { g.strokeStyle = "#3a332c"; g.lineWidth = 1.3; g.beginPath(); g.moveTo(-6, 0); g.lineTo(0, -26); g.lineTo(6, 0); g.moveTo(-4.5, -7); g.lineTo(4.5, -7); g.moveTo(-3, -14); g.lineTo(3, -14); g.moveTo(-4.5, -7); g.lineTo(3, -14); g.stroke();
+    g.fillStyle = "#ff9a3c"; g.beginPath(); g.moveTo(9, -16); g.quadraticCurveTo(12, -24, 10, -28); g.quadraticCurveTo(14, -22, 12, -16); g.fill(); g.fillStyle = "#6b6158"; g.fillRect(10, -16, 1.4, 16); });
+  else if (role === "port") L(() => { g.strokeStyle = "#e3a32b"; g.lineWidth = 2; g.beginPath(); g.moveTo(-2, 2); g.lineTo(-2, -28); g.lineTo(14, -24); g.moveTo(-2, -22); g.lineTo(4, -28); g.stroke();
+    g.strokeStyle = "#333"; g.lineWidth = 0.7; g.beginPath(); g.moveTo(12, -24); g.lineTo(12, -12); g.stroke(); g.fillStyle = "#c0503b"; g.fillRect(8, -12, 8, 5); g.fillStyle = "#2f6fa8"; g.fillRect(-12, -5, 8, 5); });
+  else if (role === "metal" || role === "industry" || role === "chem" || role === "coal" || role === "mining") L(() => {
+    g.fillStyle = "#8e8478"; g.fillRect(-9, -9, 16, 9); g.fillStyle = "rgba(0,0,0,.2)"; g.fillRect(1, -9, 6, 9);
+    chimney(-5, 0, role === "chem" ? 20 : 24); chimney(3, 0, 18);
+    if (role === "coal" || role === "mining") { g.fillStyle = "#2c2a28"; g.beginPath(); g.moveTo(-14, 0); g.lineTo(-10, -7); g.lineTo(-6, 0); g.fill(); } });
+  else if (role === "science") L(() => { g.fillStyle = "#e9edf2"; g.fillRect(-7, -8, 14, 8); g.beginPath(); g.arc(0, -8, 7, Math.PI, 0); g.fill(); g.fillStyle = "#5a6b7f"; g.fillRect(-1, -15, 2.4, 6); g.fillStyle = "rgba(0,0,0,.18)"; g.fillRect(2, -8, 5, 8); });
+  else if (role === "space") L(() => { g.fillStyle = "#f2f2f6"; g.beginPath(); g.moveTo(-3, 0); g.lineTo(-3, -24); g.quadraticCurveTo(0, -33, 3, -24); g.lineTo(3, 0); g.fill(); g.fillStyle = "#c9433a"; g.beginPath(); g.moveTo(-2.2, -26.5); g.quadraticCurveTo(0, -33, 2.2, -26.5); g.fill();
+    g.fillStyle = "#9aa3ad"; g.beginPath(); g.moveTo(-3, -6); g.lineTo(-7, 0); g.lineTo(-3, 0); g.fill(); g.beginPath(); g.moveTo(3, -6); g.lineTo(7, 0); g.lineTo(3, 0); g.fill(); });
+  else if (role === "history") L(() => { g.fillStyle = "#efe9dc"; g.fillRect(-12, -5, 24, 5); for (const x of [-12, 9]) { g.fillRect(x, -10, 3, 10); }
+    onion(-3, 0, 3.6, "#3f6aa8", 12); onion(5, 0, 2.6, "#d9a83a", 9); });
+  else if (role === "resort") L(() => { g.strokeStyle = "#7a5a3a"; g.lineWidth = 1.6; g.beginPath(); g.moveTo(0, 0); g.quadraticCurveTo(2, -10, 0, -20); g.stroke();
+    g.fillStyle = "#3f8a4a"; for (const a of [-2.6, -1.9, -1.2, -0.5, 0.2]) { g.beginPath(); g.ellipse(Math.cos(a) * 6, -20 + Math.sin(a) * 4 + 3, 6, 1.8, a, 0, 7); g.fill(); }
+    g.fillStyle = "#e2584a"; g.beginPath(); g.arc(-10, -6, 5, Math.PI, 0); g.fill(); g.fillStyle = "#555"; g.fillRect(-10.4, -6, 0.8, 6); });
+  else if (role === "auto") L(() => { g.fillStyle = "#9aa1a9"; g.beginPath(); g.moveTo(-12, 0); g.lineTo(-12, -6); for (let x = -12; x < 12; x += 6) { g.lineTo(x + 6, -11); g.lineTo(x + 6, -6); } g.lineTo(12, 0); g.fill();
+    g.fillStyle = "#4a6fa5"; g.fillRect(-8, -3, 5, 3); g.fillStyle = "#c0503b"; g.fillRect(2, -3, 5, 3); });
+  else if (role === "agro") L(() => { for (const [x, h] of [[-6, 22], [0, 25], [6, 22]]) { g.fillStyle = "#d8d2c4"; g.fillRect(x - 2.8, -h, 5.6, h); g.fillStyle = "rgba(0,0,0,.15)"; g.fillRect(x + 0.8, -h, 2, h); g.fillStyle = "#bfb6a4"; g.beginPath(); g.arc(x, -h, 2.8, Math.PI, 0); g.fill(); }
+    g.fillStyle = "#d6c058"; g.fillRect(-14, -1, 6, 1.5); });
+  else if (role === "rail") L(() => { g.strokeStyle = "#5a5047"; g.lineWidth = 1; g.beginPath(); g.moveTo(-16, 0); g.lineTo(16, 0); g.stroke(); g.fillStyle = "#3d6b4a"; g.fillRect(-12, -7, 14, 6); g.fillStyle = "#a33a2e"; g.fillRect(3, -9, 8, 8); g.fillStyle = "#222"; g.fillRect(5, -12, 2, 3); });
+  if (t === 0 && role !== "history") onion(-RX * 0.45, GY - 2, 2.6, "#4a7bb0", 7);
   cityArt.set(c, cv); return cv;
 }
 // suburb art for agglomeration footprint hexes: low-rise houses and dachas on a pale ground
@@ -748,6 +880,12 @@ function render() {
   fill(paths.water.ice1, "#2c5675"); fill(paths.water.ice2, "#5f8199");
   fill(paths.foreign[0], "#3a4048"); fill(paths.foreign[1], "#41464d"); fill(paths.foreign[2], "#4a4d52");
   const lensOn = L && state.lens !== "none";
+  // waterline: soft shallows and a foam line, half hidden under the land drawn next
+  ctx.lineJoin = "round"; ctx.lineCap = "round";
+  ctx.strokeStyle = "rgba(90,170,205,.16)"; ctx.lineWidth = S * 1.5; ctx.stroke(coastSmooth);
+  ctx.strokeStyle = "rgba(140,205,230,.20)"; ctx.lineWidth = S * 0.8; ctx.stroke(coastSmooth);
+  ctx.strokeStyle = "rgba(235,248,255,.42)"; ctx.lineWidth = Math.max(S * 0.2, 2.2 / s); ctx.stroke(coastSmooth);
+  if (S * s > 9) { ctx.setLineDash([S * 0.1, S * 0.28]); ctx.strokeStyle = "rgba(240,250,255,.35)"; ctx.lineWidth = S * 0.42; ctx.stroke(coastSmooth); ctx.setLineDash([]); }
   for (const k of W.covers) for (let v = 0; v < 3; v++) fill(paths.cover[k][v], COVER_COL[k][v]);
   fill(paths.hill, "rgba(110,92,60,.16)"); fill(paths.rock, "rgba(105,92,80,.55)"); fill(paths.snow, "rgba(225,230,235,.75)");
   // visible range for per-hex drawing
@@ -842,6 +980,7 @@ function render() {
   ctx.strokeStyle = "rgba(220,240,255,.35)"; ctx.lineWidth = 1.2 / s; ctx.stroke(paths.coast);
   ctx.strokeStyle = "rgba(0,0,0,.5)"; ctx.lineWidth = 6 / s; ctx.stroke(paths.nborder);
   ctx.strokeStyle = "#d9b45f"; ctx.lineWidth = 2.6 / s; ctx.stroke(paths.nborder);
+  drawFog(s);
   drawAdvHL(s);
   // hover + selection
   if (state.hoverR >= 0 && !(state.sel && state.sel.type === "region" && state.sel.r === state.hoverR)) {
@@ -1084,7 +1223,7 @@ function drawCityArt(hexPx, lay) {
     for (let k = CIT.length - 1; k >= 0; k--) { const c = CIT[k];
       if (hexPx < 14 && c.pop < lay.floor / 2 && !lay.shown.has(c) && !c.sat) continue;
       const [x, y] = toScreen(c.x, c.y); if (!vis(x, y, hexPx * 2)) continue;
-      const core = c.unit && c.unit.a, f = core ? (c.unit.pop >= 5000 ? 2.5 : 2.15) : c.pop >= 1000 ? 2.0 : c.pop >= 300 ? 1.75 : c.sat ? 1.45 : 1.55;
+      const core = c.unit && c.unit.a, f = [1.4, 1.62, 1.88, 2.2, 2.6][cityTier(c)] * (c.sat ? 0.9 : 1) + (core ? 0.1 : 0);
       const img = cityImg(c), s2 = hexPx * f; ctx.drawImage(img, x - s2 / 2, y - s2 * 0.55, s2, s2);
       if (!lay.shown.has(c)) dotHits.push({x, y: y - hexPx * 0.2, r: hexPx * 0.6, c}); }
     return;
@@ -1713,6 +1852,7 @@ function help() {
   <tr><td>Шкала легенды</td><td>Наведите, чтобы подсветить регионы с таким значением</td></tr>
   <tr><td><kbd>R</kbd></td><td>Показать или скрыть ресурсы</td></tr>
   <tr><td><kbd>B</kbd></td><td>Советники: открыть или закрыть панель</td></tr>
+  <tr><td><kbd>P</kbd></td><td>Снимок вида с подписью (PNG)</td></tr>
   <tr><td>Миникарта</td><td>Клик или перетаскивание — перейти</td></tr>
   <tr><td><kbd>Esc</kbd></td><td>Закрыть окно, поиск или панель</td></tr></table>
   <p>Ссылка в адресной строке всегда открывает этот же вид — её можно отправить. Источники каждой цифры — в Альманахе 📖.</p>`);
@@ -1747,6 +1887,41 @@ function almanac() {
   <p>Идея и жанр — по мотивам <a href="https://karpathy.ai/usaciv/" target="_blank" rel="noopener">usaciv</a> А. Карпатого (США как стратегия). Код и данные этой версии собраны заново.</p>`);
 }
 $("#bHelp").onclick = help; $("#bAlm").onclick = almanac; $("#logo").onclick = almanac;
+// ---- stage 7: PNG snapshot of the current view with a caption strip
+function snapshot() {
+  if (raf) { cancelAnimationFrame(raf); raf = 0; }
+  render();                                            // the canvas holds the map, its labels and banners; no HTML chrome
+  const w = cv.width, h = cv.height, cap = Math.round(58 * DPR), out = document.createElement("canvas");
+  out.width = w; out.height = h + cap; const g = out.getContext("2d");
+  g.drawImage(cv, 0, 0);
+  g.fillStyle = "#0b111b"; g.fillRect(0, h, w, cap); g.fillStyle = "#c9a45c"; g.fillRect(0, h, w, Math.max(1, 1.5 * DPR));
+  g.scale(DPR, DPR); const W = w / DPR, Y = h / DPR;
+  const L = LBYID[state.lens], lensName = L ? L.name : "Местность";
+  g.textBaseline = "alphabetic";
+  g.fillStyle = "#e8c987"; g.font = `600 20px "Palatino Linotype", Georgia, serif`; g.fillText("Россия как стратегия", 16, Y + 27);
+  g.fillStyle = "#a9b3c2"; g.font = "13px system-ui, sans-serif";
+  const sub = state.cv ? `Экран города: ${CIT[state.cv.c].name}` : state.sel && state.sel.type === "region" ? `${REG[state.sel.r].name} · ${lensName}` : state.sel && state.sel.type === "city" ? `${CIT[state.sel.c].name} · ${lensName}` : lensName;
+  const R1 = "pirrroman.github.io/russiaciv", R2 = "Росстат, OpenStreetMap, Natural Earth, WorldClim · " + new Date().toLocaleDateString("ru-RU");
+  g.font = "12px system-ui, sans-serif"; const rx = W - 16 - Math.max(g.measureText(R1).width, g.measureText(R2).width) - 28;
+  g.font = "13px system-ui, sans-serif"; const hasBar = L && !L.cat && L.ramp && !(L.hex && !L.hv), bw = Math.min(240, W * 0.2), bx = rx - bw;
+  g.fillText(sub + (L && L.src ? ` — ${L.src}` : ""), 16, Y + 47, (hasBar ? bx - 28 : rx) - 16);
+  // colour scale of a numeric lens
+  if (hasBar && bx > W * 0.35) {
+    const by = Y + 22, gr = g.createLinearGradient(bx, 0, bx + bw, 0);
+    [0, .2, .4, .6, .8, 1].forEach(t => gr.addColorStop(t, ramp(L.ramp, t))); g.fillStyle = gr; g.fillRect(bx, by, bw, 9);
+    g.fillStyle = "#a9b3c2"; g.font = "11px system-ui, sans-serif";
+    g.textAlign = "left"; g.fillText(L.fmt(lensInv(L, 0)), bx, by + 23); g.textAlign = "right"; g.fillText(L.fmt(lensInv(L, 1)), bx + bw, by + 23); g.textAlign = "left";
+  }
+  g.textAlign = "right"; g.fillStyle = "#6f7c90"; g.font = "12px system-ui, sans-serif";
+  g.fillText(R1, W - 16, Y + 27); g.fillText(R2, W - 16, Y + 45);
+  out.toBlob(b => {
+    const url = URL.createObjectURL(b), name = `russiaciv-${(state.cv ? CIT[state.cv.c].name : L ? L.name : "map").replace(/[^\wа-яё-]+/gi, "_")}.png`;
+    modal(`<h2>Снимок вида</h2><img src="${url}" alt="Снимок карты" style="width:100%;border-radius:8px;border:1px solid var(--line);display:block">
+      <p style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin:12px 0 0"><a href="${url}" download="${name}" class="shotdl">⬇ Скачать PNG</a>
+      <small style="color:var(--ink3)">${out.width}×${out.height}. Если кнопка не срабатывает — во встроенном просмотре Claude загрузки запрещены, — щёлкните по картинке правой кнопкой и выберите «Сохранить изображение» или откройте карту на pirrroman.github.io/russiaciv.</small></p>`);
+  }, "image/png");
+}
+$("#bShot").onclick = snapshot;
 $("#bShare").onclick = () => { saveHash(true); navigator.clipboard && navigator.clipboard.writeText(location.href).then(() => toast("Ссылка на этот вид скопирована"), () => toast("Скопируйте адрес из строки браузера")); };
 
 // ------------------------------------------------------------------ keyboard
@@ -1761,6 +1936,7 @@ addEventListener("keydown", e => {
   else if (k === "ArrowUp" || k === "w" || k === "ц") { view.y -= step; } else if (k === "ArrowDown" || k === "s" || k === "ы") { view.y += step; }
   else if (k === "+" || k === "=") { zoomAt(VW / 2, VH / 2, 1.35); } else if (k === "-" || k === "_") { zoomAt(VW / 2, VH / 2, 1 / 1.35); }
   else if (k === "r" || k === "R" || k === "к" || k === "К") { toggleRes(); return; }
+  else if (k === "p" || k === "P" || k === "з" || k === "З") { snapshot(); return; }
   else if (k === "b" || k === "B" || k === "и" || k === "И") { state.adv ? closeAdv() : openAdv("council"); return; }
   else if (k === "l" || k === "L" || k === "д" || k === "Д") { const ids = ["none", ...LENSES.map(l => l.id)]; const j = ids.indexOf(state.lens); setLens(ids[(j + (e.shiftKey ? -1 : 1) + ids.length) % ids.length]); return; }
   else return;
@@ -2099,7 +2275,7 @@ function loadHash() {
 }
 addEventListener("resize", resize);
 // debug hooks for automated checks
-window.__rc = {openAdv, closeAdv, EX, openCityView, closeCityView, view, state, draw: () => render(), openCity: n => { const c = CIT.find(c => c.name === n); openCity(c.i); focusCity(c, 1); }, AG, UNITS, layoutCities, focusCity, openRegion: n => { const r = REG.find(r => r.name === n || r.id === n); openRegion(r.i); }, setLens, flyTo, fitRegion, REG, CIT};
+window.__rc = {cityImg, cityTier, openAdv, closeAdv, EX, openCityView, closeCityView, view, state, draw: () => render(), openCity: n => { const c = CIT.find(c => c.name === n); openCity(c.i); focusCity(c, 1); }, AG, UNITS, layoutCities, focusCity, openRegion: n => { const r = REG.find(r => r.name === n || r.id === n); openRegion(r.i); }, setLens, flyTo, fitRegion, REG, CIT};
 resize(); loadHash(); $("#bRes").classList.toggle("on", state.res); draw();
 })();
 </script>
